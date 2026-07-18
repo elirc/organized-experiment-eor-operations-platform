@@ -1,0 +1,310 @@
+/*
+What this file does: Defines the PostgreSQL data model for the EOR platform.
+What calls it: Prisma client generation, repository queries in src/repositories/prisma/*.ts, and migration tooling.
+What it calls: Nothing directly; Prisma uses this schema to generate client code.
+Junior gotcha: Forgetting tenantId on a new tenant-owned table creates an easy cross-tenant leak later.
+*/
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PlatformRole {
+  PLATFORM_ADMIN
+  SUPPORT
+  NONE
+}
+
+enum TenantRole {
+  TENANT_ADMIN
+  HR_ADMIN
+  PAYROLL_MANAGER
+  COMPLIANCE_MANAGER
+  VIEWER
+}
+
+enum WorkerStatus {
+  DRAFT
+  ACTIVE
+  ON_LEAVE
+  TERMINATED
+}
+
+enum OnboardingStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  READY_FOR_REVIEW
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum ContractStatus {
+  DRAFT
+  PENDING_SIGNATURE
+  ACTIVE
+  ENDED
+  CANCELLED
+}
+
+enum CompensationChangeStatus {
+  PROPOSED
+  APPROVED
+  SCHEDULED
+  APPLIED
+  REJECTED
+}
+
+enum ComplianceTaskStatus {
+  OPEN
+  BLOCKED
+  DONE
+  WAIVED
+}
+
+enum DocumentStatus {
+  UPLOADED
+  VERIFIED
+  ARCHIVED
+}
+
+enum AuditActorType {
+  USER
+  SYSTEM
+}
+
+model Tenant {
+  id                    String                @id @default(cuid())
+  name                  String
+  legalName             String
+  countryCode           String
+  active                Boolean               @default(true)
+  workers               WorkerProfile[]
+  onboardingCases       OnboardingCase[]
+  contracts             Contract[]
+  compensationChanges   CompensationChange[]
+  complianceTasks       ComplianceTask[]
+  documents             Document[]
+  countryRules          CountryRule[]
+  memberships           Membership[]
+  auditEvents           AuditEvent[]
+  jobs                  BackgroundJobRun[]
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+}
+
+model User {
+  id            String       @id @default(cuid())
+  email         String       @unique
+  displayName   String
+  platformRole  PlatformRole  @default(NONE)
+  memberships   Membership[]
+  auditEvents   AuditEvent[]  @relation("ActorUser")
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+}
+
+model Membership {
+  id          String      @id @default(cuid())
+  tenantId    String
+  userId      String
+  tenantRole  TenantRole
+  isActive    Boolean     @default(true)
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([tenantId, userId])
+  @@index([tenantId, tenantRole])
+}
+
+model WorkerProfile {
+  id              String              @id @default(cuid())
+  tenantId        String
+  employeeNumber  String
+  firstName       String
+  lastName        String
+  preferredName   String?
+  workEmail       String
+  countryCode     String
+  region          String?
+  city            String?
+  jobTitle        String
+  department      String?
+  employmentType  String
+  status          WorkerStatus        @default(DRAFT)
+  startDate       DateTime?
+  terminationDate DateTime?
+  tenant          Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  onboardingCases OnboardingCase[]
+  contracts       Contract[]
+  compensationChanges CompensationChange[]
+  complianceTasks  ComplianceTask[]
+  documents        Document[]
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@unique([tenantId, employeeNumber])
+  @@index([tenantId, status])
+  @@index([tenantId, countryCode])
+}
+
+model OnboardingCase {
+  id              String           @id @default(cuid())
+  tenantId        String
+  workerId        String
+  status          OnboardingStatus @default(NOT_STARTED)
+  checklist       Json
+  assignedTo      String?
+  notes           String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  worker          WorkerProfile    @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([tenantId, workerId])
+  @@index([tenantId, status])
+}
+
+model Contract {
+  id              String         @id @default(cuid())
+  tenantId        String
+  workerId        String
+  status          ContractStatus @default(DRAFT)
+  countryCode     String
+  templateKey     String
+  currencyCode    String
+  annualSalary    Decimal        @db.Decimal(18, 2)
+  effectiveDate   DateTime
+  signedAt        DateTime?
+  endedAt         DateTime?
+  clauseSummary   Json
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  worker          WorkerProfile  @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([tenantId, workerId])
+  @@index([tenantId, status])
+}
+
+model CompensationChange {
+  id              String                    @id @default(cuid())
+  tenantId        String
+  workerId        String
+  status          CompensationChangeStatus  @default(PROPOSED)
+  effectiveDate   DateTime
+  currencyCode    String
+  previousSalary  Decimal                   @db.Decimal(18, 2)
+  newSalary       Decimal                   @db.Decimal(18, 2)
+  reason          String
+  approvedBy      String?
+  approvedAt      DateTime?
+  appliedAt       DateTime?
+  tenant          Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  worker          WorkerProfile             @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+
+  @@index([tenantId, workerId])
+  @@index([tenantId, status])
+}
+
+model ComplianceTask {
+  id              String                @id @default(cuid())
+  tenantId        String
+  workerId        String?
+  countryRuleId   String?
+  status          ComplianceTaskStatus  @default(OPEN)
+  title           String
+  description     String
+  dueDate         DateTime
+  blockedReason   String?
+  resolvedAt      DateTime?
+  tenant          Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  worker          WorkerProfile?        @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@index([tenantId, status])
+  @@index([tenantId, dueDate])
+}
+
+model CountryRule {
+  id              String      @id @default(cuid())
+  tenantId        String
+  countryCode     String
+  ruleKey         String
+  ruleValue       Json
+  effectiveFrom   DateTime
+  effectiveTo     DateTime?
+  isActive        Boolean     @default(true)
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([tenantId, countryCode, ruleKey, effectiveFrom])
+  @@index([tenantId, countryCode, isActive])
+}
+
+model Document {
+  id              String         @id @default(cuid())
+  tenantId        String
+  workerId        String?
+  entityType      String
+  entityId        String
+  fileName        String
+  mimeType        String
+  storageKey      String
+  status          DocumentStatus @default(UPLOADED)
+  verifiedAt      DateTime?
+  archivedAt      DateTime?
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  worker          WorkerProfile? @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([tenantId, entityType, entityId])
+  @@index([tenantId, status])
+}
+
+model AuditEvent {
+  id              String         @id @default(cuid())
+  tenantId        String
+  actorType       AuditActorType
+  actorUserId     String?
+  actorLabel      String
+  action          String
+  entityType      String
+  entityId        String
+  metadata        Json
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actorUser       User?          @relation("ActorUser", fields: [actorUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime       @default(now())
+
+  @@index([tenantId, entityType, entityId])
+  @@index([tenantId, action, createdAt])
+}
+
+model BackgroundJobRun {
+  id              String      @id @default(cuid())
+  tenantId        String
+  jobKey          String
+  status          String
+  startedAt       DateTime
+  finishedAt      DateTime?
+  summary         Json
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([tenantId, jobKey, startedAt])
+}

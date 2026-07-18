@@ -1,0 +1,98 @@
+# Build Journal
+
+## Decision Log
+
+### Multi-tenancy
+- Options considered: single-tenant app, separate database per tenant, shared database with explicit `tenantId`.
+- Pros/cons: single-tenant would be simpler but unrealistic; separate databases improve isolation but add a lot of operational overhead; shared `tenantId` keeps the code teachable and mirrors many SaaS products, but it demands disciplined repository filters.
+- Chosen: shared database with explicit tenant scoping.
+- Why: it gives the best learning value for an EOR platform and makes the isolation rules visible in code.
+
+### Data access stack
+- Options considered: Prisma, Drizzle, and raw SQL.
+- Pros/cons: raw SQL is flexible but verbose for a learning project; Drizzle is great for SQL-first teams but the schema-to-service story is slightly less familiar to juniors; Prisma makes the model-to-repository boundary very explicit.
+- Chosen: Prisma.
+- Why: the project is relationship-heavy, and Prisma makes the entity graph and tenant-owned model shape easy to review.
+
+### Browser data flow
+- Options considered: server actions, tRPC, and REST + React Query.
+- Pros/cons: server actions reduce boilerplate but hide the request flow; tRPC is elegant but less useful when the goal is to teach route boundaries; REST + React Query makes the request path easy to trace file-by-file.
+- Chosen: REST APIs + React Query.
+- Why: the teaching requirement values explicit request lifecycle tracing, which this stack supports best.
+
+## Stage 1 - Scaffold and stack choice
+- Built the Next.js, TypeScript, Prisma, Tailwind, Zod, and React Query foundation in `package.json`, `tsconfig.json`, `tailwind.config.ts`, and `next.config.mjs`.
+- Chose Prisma over Drizzle because the domain is relationship-heavy and the codebase benefits from a schema-first model with clear model relations.
+- Chose React Query over tRPC because the project needs explicit request traces and route-handler examples for learning.
+- Multi-tenancy is included because an EOR platform is naturally tenant-separated and the repository layer needs that boundary from day one.
+
+## Stage 2 - Domain model and validation
+- Built `prisma/schema.prisma` and the Zod schema files under `src/lib/validation/`.
+- Modeled worker, onboarding, contract, compensation, compliance, document, audit, and background-job entities with explicit status enums.
+- Added shared helpers in `src/lib/validation/common.ts` so formats do not drift across routes.
+
+## Stage 3 - Auth, permissions, and tenant context
+- Built `src/lib/auth/session.ts`, `src/lib/auth/request-context.ts`, `src/lib/auth/permissions.ts`, and `src/lib/auth/guards.ts`.
+- Chose centralized auth guards over scattered role checks because the permission matrix is easier to review in one place.
+- Kept tenant scoping explicit in the request context so repositories never need to guess who the request belongs to.
+
+## Stage 4 - Repositories and services
+- Built the Prisma repositories under `src/repositories/prisma/` and the service layer under `src/services/`.
+- Chose a service-factory pattern so tests can swap in mocks without rewriting the route layer.
+- Added audit logging and state transition guards in services because those rules are business logic, not database trivia.
+
+## Stage 5 - API, hooks, and UI
+- Built the route handlers under `src/app/api/`, the React Query hooks under `src/hooks/`, and the demo pages under `src/app/(app)/`.
+- Kept the route handlers thin: authenticate, validate, delegate, and translate errors.
+- Used a demo session in `src/lib/demo-session.ts` so the browser UI can exercise the API without a real auth provider.
+
+## Stage 6 - Tests and docs
+- Added focused tests for auth rejection, schema validation, invalid transitions, data isolation, compensation timing, and the background job path.
+- Wrote the architecture and learning docs so a reader can trace actual file paths and function names instead of guessing the flow.
+
+## PR Slices
+
+### Slice 1 - Foundation and schema
+Purpose: Establish the stack, domain model, and shared primitives.
+Files with novel logic: `package.json`, `tsconfig.json`, `tailwind.config.ts`, `prisma/schema.prisma`, `src/lib/domain/statuses.ts`, `src/lib/domain/statusTransition.ts`, `src/lib/errors.ts`, `src/lib/validation/common.ts`
+Reviewer focus:
+- `prisma/schema.prisma` around the tenant-owned models and enums
+- `src/lib/domain/statusTransition.ts` around the transition guard
+- `src/lib/validation/common.ts` around the reusable input helpers
+Junior reviewer blind spot: Approving the schema without noticing that missing `tenantId` fields would create future isolation bugs.
+
+### Slice 2 - Auth and validation boundaries
+Purpose: Lock down the request boundary before any service code runs.
+Files with novel logic: `src/lib/auth/session.ts`, `src/lib/auth/request-context.ts`, `src/lib/auth/permissions.ts`, `src/lib/auth/guards.ts`, `src/lib/validation/*.ts`
+Reviewer focus:
+- `src/lib/auth/request-context.ts` around tenant resolution and platform overrides
+- `src/lib/auth/guards.ts` around the order of permission checks
+- `src/lib/validation/workerSchemas.ts` around the worker create payload
+Junior reviewer blind spot: Thinking the demo headers are production auth instead of just a teaching scaffold.
+
+### Slice 3 - Data access and service layer
+Purpose: Create tenant-scoped repositories and move business rules into services.
+Files with novel logic: `src/repositories/prisma/*.ts`, `src/services/*.ts`, `src/server/container.ts`
+Reviewer focus:
+- `src/repositories/prisma/workerRepository.ts` around the tenant filter on every query
+- `src/services/contractService.ts` around onboarding-gated activation
+- `src/services/jobService.ts` around job-run persistence and dedupe logic
+Junior reviewer blind spot: Approving repository methods that read by `id` only because the tests still pass with fake data.
+
+### Slice 4 - API and browser flow
+Purpose: Expose the services through route handlers and React Query hooks.
+Files with novel logic: `src/app/api/*/route.ts`, `src/hooks/*.ts`, `src/app/(app)/*`, `src/lib/http/client.ts`, `src/components/*`
+Reviewer focus:
+- `src/app/api/workers/route.ts` around auth, validation, and delegation
+- `src/hooks/useWorkers.ts` around cache invalidation after mutations
+- `src/app/(app)/workers/page.tsx`, `src/app/(app)/contracts/page.tsx`, and `src/app/(app)/compensation/page.tsx` around the demo actions and the browser request flow
+Junior reviewer blind spot: Approving a page because it renders, without checking whether it actually exercises the backend contract correctly.
+
+### Slice 5 - Tests and documentation
+Purpose: Lock in the risky behaviors and write code-anchored learning docs.
+Files with novel logic: `src/**/*.test.ts`, `docs/architecture/*.md`, `docs/learning/*.md`
+Reviewer focus:
+- `src/services/jobService.test.ts` around the background workflow assertions
+- `docs/learning/flow-traces.md` around whether the traces match the code
+- `docs/learning/testing-rationale.md` around whether the test list covers the major failure modes
+Junior reviewer blind spot: Treating docs as a formality instead of verifying that they match the code paths and file names exactly.

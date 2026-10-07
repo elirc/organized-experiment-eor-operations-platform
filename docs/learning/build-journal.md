@@ -96,3 +96,57 @@ Reviewer focus:
 - `docs/learning/flow-traces.md` around whether the traces match the code
 - `docs/learning/testing-rationale.md` around whether the test list covers the major failure modes
 Junior reviewer blind spot: Treating docs as a formality instead of verifying that they match the code paths and file names exactly.
+
+---
+
+## Journal claims checked against the code
+
+The repository has one commit (`Import eor-operations-platform from Organized Desktop`), so the stages and slices describe intent, not history. Each claim was checked against the files:
+
+| Claim | Verdict | Evidence |
+| --- | --- | --- |
+| Stage 2: "explicit status enums" | holds, with one exception | every workflow status is a Prisma enum except `BackgroundJobRun.status` (`schema.prisma:301`) |
+| Stage 2: shared helpers prevent drift | mostly | `common.ts` is reused, but `idSchema` (line 34) is unused and every schema repeats `z.string().trim().min(8)` for ids |
+| Stage 3: centralized guards | holds | all permission checks go through `assertPermission` (`guards.ts:19-31`); `assertPlatformOrTenantAdmin` is unused |
+| Stage 3: "repositories never need to guess who the request belongs to" | holds for reads | the worker update path lets the body choose a new `tenantId` (ran with a fake Prisma) |
+| Stage 4: service factories so tests can swap mocks | holds | the scratch suite ran 5 services with plain-object fakes |
+| Stage 4: transition guards in services | holds per service | but two services change worker status without the worker table (ran) |
+| Stage 5: "route handlers thin: authenticate, validate, delegate, translate errors" | holds; no authorization in routes | permission is checked in services, after validation |
+| Stage 6: tests for "auth rejection" | present but ineffective | the route test mocks the service that holds the check |
+| Stage 6: tests for "data isolation" | one repository read | `workerRepository.test.ts` checks `list` only |
+| Slice 3 reviewer focus: "job-run persistence and dedupe logic" | partly | run is persisted; dedupe only sees `OPEN`; no failure path (both ran) |
+| Slice 3 blind spot: "repository methods that read by `id` only" | relevant | no read does, but every write (`update`, `setStatus`, `updateStatus`) writes by `id` after a scoped check |
+| Slice 4 focus: pages "exercise the backend contract" | partly | the pages hard-code `worker_demo_001` (`compensation/page.tsx:37`, `contracts/page.tsx:39`) with no seed to create it |
+
+Also not mentioned in the journal: `src/lib/http/route-error.ts` does not parse (header comment at line 3 contains `*/`), which blocks every route.
+
+## Decision log additions suggested by the review
+
+### Where authorization runs
+- Options: route-level guard before parsing; service-level guard (current); both.
+- Current consequence: 400-before-403 for malformed bodies from unprivileged users, and route tests that mock services cannot see 403s.
+- A reasonable choice: keep the service guard as the source of truth (it protects non-HTTP callers like the job) and add nothing to routes, but test routes against real services with fake repositories.
+
+### Who owns worker activation
+- Options: onboarding approval (current), contract activation (current), both (current), or one explicit "activate worker" command.
+- Current consequence: two side doors that bypass `workerTransitions` (ran) and a compliance scan that flags every freshly approved hire until a contract is active.
+
+### Transactions
+- Options: none (current), `db.$transaction` per service method, outbox for audit.
+- Current consequence: a failed audit write (for example, the `actorUserId` FK with no `User` row) returns 500 after the business row is committed.
+
+## Slice 6 (proposed, from the review)
+
+Purpose: make the existing design true to its own documentation.
+Changes, in order:
+1. Reword the comment at `route-error.ts:3`; add a smoke test that imports every route module.
+2. Remove `tenantId` (and unchecked `employeeNumber`) from the worker update path; scope repository writes by `tenantId`.
+3. Route worker activation through `workerTransitions`.
+4. `try/finally` in the scan with a `FAILED` run status; dedupe against all non-terminal tasks.
+5. Map JSON `SyntaxError` to 400.
+6. Add a seed for the demo tenant, user, membership and `worker_demo_001`.
+
+Reviewer focus: the update schema, `workerRepository.update`, and the two `setStatus("ACTIVE")` call sites.
+Junior reviewer blind spot: approving a "partial" update schema without asking which fields it inherits.
+
+**Goal:** write this slice's PR description in the journal's format. **Check:** "Files with novel logic" lists only `workerSchemas.ts`, `workerService.ts`, `workerRepository.ts`, `onboardingService.ts`, `contractService.ts`, `jobService.ts`, `route-error.ts` and a new seed; everything else is a test.

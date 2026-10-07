@@ -23,7 +23,7 @@
 
 ## `src/repositories/prisma/workerRepository.ts`
 - What it does: Owns all worker queries and writes.
-- What calls it: `src/services/workerService.ts`, `src/services/jobService.ts`, `src/services/contractService.ts`, and `src/services/documentService.ts`.
+- What calls it: `src/services/workerService.ts`, `src/services/jobService.ts`, `src/services/contractService.ts`, and `src/services/documentService.ts`; also `onboardingService.ts` (`findById`, `setStatus`), `compensationService.ts` and `complianceService.ts` (`findById`), and `dashboardService.ts` (`countByStatus`). (The original list omitted the last four; `src/server/container.ts:38-82` passes `workerRepository` to all eight services.)
 - What it calls: Prisma worker model methods.
 - What would break if it were wrong: Worker reads could cross tenant boundaries and corrupt every downstream workflow.
 - What a junior engineer would likely miswrite here: Querying by `id` only and forgetting `tenantId`.
@@ -69,3 +69,56 @@
 - What it calls: `buildRequestContext()`, `createWorkerInputSchema`, and `container.workerService`.
 - What would break if it were wrong: The browser could bypass guardrails or receive malformed responses.
 - What a junior engineer would likely miswrite here: Putting business logic in the route instead of the service.
+
+---
+
+## Additional load-bearing files (added in review)
+
+### `src/lib/http/route-error.ts`
+- What it does: Maps `AppError` subclasses to their status and everything else to 500 (lines 10-32).
+- What calls it: all 15 route files.
+- What it calls: `AppError` from `src/lib/errors.ts`.
+- What is wrong today: line 3 of its header comment (`app/api/*/route.ts`) contains `*/`, which ends the comment; `node --check` fails *(ran)*. One typo in a comment disables the entire API.
+- What a junior engineer would likely miswrite here: writing glob paths with `/*` or `*/` inside block comments.
+
+### `src/lib/auth/session.ts`
+- What it does: Turns headers into a `SessionUser` (lines 39-56).
+- What calls it: `request-context.ts:21`.
+- What would break if it were wrong: Every permission and tenant decision downstream trusts its output.
+- What a junior engineer would likely miswrite here: treating it as authentication; it only parses what the client asserts (line 44 says so).
+
+### `src/repositories/prisma/workerRepository.ts` (update path)
+- What is wrong today: `update` (42-54) writes `data` with `where: { id }`, and the worker PATCH route can put `tenantId` into `data` *(ran with a fake Prisma)*.
+
+### `src/services/jobService.ts` (failure path)
+- What is wrong today: no `try/finally`, so a failure leaves the run `RUNNING` *(ran)*; dedupe sees only `OPEN` tasks *(ran)*.
+
+### `src/server/container.ts`
+- What it does: Builds all repositories from one `db` and wires them into eight services (lines 26-84).
+- What calls it: every route file at module load.
+- What would break if it were wrong: a service handed the wrong repository would still type-check only if the shapes matched; the explicit object literal keeps this reviewable.
+- What a junior engineer would likely miswrite here: creating a new `PrismaClient` per route instead of passing the shared `prisma` default (line 26).
+
+## Status of each load-bearing file
+
+| File | Loads under Node's TS stripper? | Exercised in review | Open finding |
+| --- | --- | --- | --- |
+| `prisma/schema.prisma` | n/a | read | no seed; audit FK to `User`; cascade deletes audit |
+| `src/lib/auth/request-context.ts` | yes | yes | header-asserted platform role |
+| `src/lib/auth/guards.ts` | yes | yes | `assertPlatformOrTenantAdmin` unused |
+| `src/lib/http/route-error.ts` | **no** | `node --check` | comment terminates early |
+| `src/repositories/prisma/workerRepository.ts` | yes | yes (fake Prisma) | update writes by id with caller-supplied data |
+| `src/services/workerService.ts` | yes | yes | update skips employee-number check; passes `tenantId` through |
+| `src/services/contractService.ts` | yes | yes | re-activates terminated workers; newest-case-only gate |
+| `src/services/complianceService.ts` | yes | yes | waive reason stored only in audit; `generateComplianceTaskForWorker` unused and unaudited |
+| `src/services/jobService.ts` | yes | yes | stuck runs; dedupe gap |
+| `src/lib/validation/workerSchemas.ts` | not loaded (needs zod) | read | update schema inherits `tenantId` |
+| `src/app/api/workers/route.ts` | not loaded (needs zod, and imports `route-error.ts`) | read | validation before permission |
+
+"Loads" means the module was imported by a scratch script under `node --experimental-strip-types` (26 of the 27 dependency-free modules load; `route-error.ts` is the exception). No `tsc` type-check was run (needs deps).
+
+## Exercise ladder
+
+1. **Junior. Goal:** pick the single file whose breakage affects the most routes. **Check:** `route-error.ts` (all 15).
+2. **Mid. Goal:** identify which load-bearing files the committed tests touch. **Check:** the five services with tests, `workerRepository.ts`, `workerSchemas.ts`, and `workers/route.ts` (whose test mocks the service away); `request-context.ts`, `session.ts`, `permissions.ts` and `route-error.ts` have no direct test.
+3. **Senior. Goal:** propose a CI gate that would have caught the comment bug and the route-test mismatch. **Check:** `tsc --noEmit` catches the first; running the existing suite catches the second, because the route test would fail on its 403 assertion.
